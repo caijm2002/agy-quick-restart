@@ -4,12 +4,12 @@
 // Zero app.asar patches, zero external dependencies, zero prompt tokens.
 
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { homedir, tmpdir } from 'node:os';
+import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { createRestarter, REQUEST_MS, RETRY_MS } from './restart.mjs';
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
 
@@ -71,6 +71,7 @@ function cdpCall(wsUrl, method, params = {}, timeoutMs = 4000) {
   return new Promise((resolvePromise, reject) => {
     const ws = new WebSocket(wsUrl);
     let settled = false;
+    let sent = false;
     const finish = (err, val) => {
       if (settled) return;
       settled = true;
@@ -79,9 +80,20 @@ function cdpCall(wsUrl, method, params = {}, timeoutMs = 4000) {
       if (err) reject(err);
       else resolvePromise(val);
     };
-    const timer = setTimeout(() => finish(new Error(`CDP ${method} timeout`)), timeoutMs);
+    // A save dialog can hold the reply. Once a close has been sent, keep
+    // the watcher alive until the process exits or its own deadline passes.
+    const disconnect = (message) => {
+      if (sent && method === 'Browser.close') finish(null);
+      else finish(new Error(message));
+    };
+    const timer = setTimeout(() => disconnect(`CDP ${method} timeout`), timeoutMs);
     ws.addEventListener('open', () => {
-      ws.send(JSON.stringify({ id: 1, method, params }));
+      try {
+        ws.send(JSON.stringify({ id: 1, method, params }));
+        sent = true;
+      } catch (err) {
+        finish(err);
+      }
     });
     ws.addEventListener('message', (event) => {
       try {
@@ -94,224 +106,41 @@ function cdpCall(wsUrl, method, params = {}, timeoutMs = 4000) {
         finish(err);
       }
     });
-    ws.addEventListener('error', () => finish(new Error('CDP WebSocket error')));
-    ws.addEventListener('close', () => finish(new Error('CDP WebSocket closed')));
+    ws.addEventListener('error', () => disconnect('CDP WebSocket error'));
+    ws.addEventListener('close', () => disconnect('CDP WebSocket closed'));
   });
 }
 
-async function tryGracefulBrowserClose() {
+async function identifyBrowser() {
   const port = readDevToolsPort();
-  if (!port) return;
-  try {
-    const resp = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(1200) });
-    if (!resp.ok) return;
-    const ver = await resp.json();
-    if (ver?.webSocketDebuggerUrl) {
-      await cdpCall(ver.webSocketDebuggerUrl, 'Browser.close', {}, 1500).catch(() => {});
-    }
-  } catch {
-    // Ignore; out-of-tree helper guarantees full shutdown + relaunch.
+  if (!port) throw new Error('Antigravity port unavailable');
+  const resp = await fetch('http://127.0.0.1:' + port + '/json/version', {
+    signal: AbortSignal.timeout(2000), redirect: 'error',
+  });
+  if (!resp.ok) throw new Error('Cannot identify Antigravity');
+  const url = new URL((await resp.json()).webSocketDebuggerUrl);
+  if (url.origin !== 'ws://127.0.0.1:' + port || !url.pathname.startsWith('/devtools/browser/')) {
+    throw new Error('Unexpected Antigravity instance');
   }
+  return { port, wsUrl: url.href };
 }
 
-function detectWindowsLaunchInfo() {
-  const fallbackExe = join(
-    process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local'),
-    'Programs',
-    'antigravity',
-    'Antigravity.exe',
-  );
-  let exePath = existsSync(fallbackExe) ? fallbackExe : process.execPath;
-  let debugArg = '--remote-debugging-port=0';
+const triggerFullRestart = createRestarter({
+  identify: identifyBrowser,
+  async close({ port, wsUrl }) {
+    if (readDevToolsPort() !== port) throw new Error('Antigravity instance changed');
+    await cdpCall(wsUrl, 'Browser.close', {}, 3000);
+  },
+});
 
-  if (process.platform === 'win32') {
-    try {
-      const ps = [
-        "$p = Get-CimInstance Win32_Process -Filter \"Name='Antigravity.exe'\" | Where-Object { $_.CommandLine -notmatch '--type=|--import=|mcp-server|start\\.mjs|cdp-bridge|history-mcp' } | Select-Object -First 1",
-        'if ($p) { Write-Output ($p.ExecutablePath + "`t" + $p.CommandLine) }',
-      ].join('; ');
-      const out = execFileSync(
-        'powershell.exe',
-        ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', ps],
-        { encoding: 'utf8', timeout: 3000, windowsHide: true },
-      ).trim();
-      if (out) {
-        const [foundExe, cmdLine = ''] = out.split('\t');
-        if (foundExe && existsSync(foundExe.trim())) {
-          exePath = foundExe.trim();
-        }
-        const m = cmdLine.match(/--remote-debugging-port=\d+/);
-        if (m) debugArg = m[0];
-      }
-    } catch {
-      // Fallback to default install path + --remote-debugging-port=0
-    }
-  }
-  return { exePath, debugArg };
-}
-
-function detectPosixDebugArg() {
-  try {
-    const out = execFileSync('ps', ['-ax', '-o', 'args='], { encoding: 'utf8', timeout: 2000 });
-    const line = out
-      .split(/\r?\n/)
-      .find((l) => /antigravity/i.test(l) && /--remote-debugging-port=\d+/.test(l) && !/--type=/.test(l));
-    const m = line?.match(/--remote-debugging-port=\d+/);
-    if (m) return m[0];
-  } catch {}
-  return '--remote-debugging-port=0';
-}
-
-let restartInFlight = false;
-
-async function triggerFullRestart() {
-  if (restartInFlight) return { ok: true, alreadyRestarting: true };
-  restartInFlight = true;
-
-  if (process.platform === 'win32') {
-    const { exePath, debugArg } = detectWindowsLaunchInfo();
-    const safeExe = exePath.replace(/'/g, "''");
-    const safeArg = debugArg.replace(/'/g, "''");
-    const logDir = join(
-      homedir(),
-      '.gemini',
-      'antigravity',
-      'sidecar_data',
-      'agy-quick-restart',
-      'restart_btn',
-      'logs',
-    );
-    try { mkdirSync(logDir, { recursive: true }); } catch {}
-    const logFile = join(logDir, 'relaunch.log').replace(/'/g, "''");
-    const helperPath = join(tmpdir(), `agy-quick-restart-${Date.now()}.ps1`);
-    const safeHelper = helperPath.replace(/'/g, "''");
-    const startMenuLnk = join(
-      process.env.APPDATA || join(homedir(), 'AppData', 'Roaming'),
-      'Microsoft',
-      'Windows',
-      'Start Menu',
-      'Programs',
-      'Antigravity.lnk',
-    );
-    const safeLnk = startMenuLnk.replace(/'/g, "''");
-    const safeWorkDir = resolve(exePath, '..').replace(/'/g, "''");
-
-    const psScript = `
-$ErrorActionPreference = 'SilentlyContinue'
-$log = '${logFile}'
-function Log($m) { Add-Content -Path $log -Value ((Get-Date -Format 'HH:mm:ss.fff') + ' ' + $m) -Encoding UTF8 }
-Log "Helper started PID=$PID Session=$((Get-Process -Id $PID).SessionId) exe='${safeExe}' arg='${safeArg}'"
-Start-Sleep -Milliseconds 1100
-$procs = Get-Process -Name 'Antigravity' -ErrorAction SilentlyContinue
-if ($procs) {
-  Log ("Stopping " + $procs.Count + " Antigravity process(es)")
-  $procs | Stop-Process -Force -ErrorAction SilentlyContinue
-}
-$ls = Get-Process -Name 'language_server' -ErrorAction SilentlyContinue
-if ($ls) {
-  Log ("Stopping " + $ls.Count + " language_server process(es)")
-  $ls | Stop-Process -Force -ErrorAction SilentlyContinue
-}
-for ($i = 0; $i -lt 32; $i++) {
-  if (-not (Get-Process -Name 'Antigravity' -ErrorAction SilentlyContinue)) { break }
-  Start-Sleep -Milliseconds 250
-}
-Start-Sleep -Milliseconds 700
-$launchedViaLnk = $false
-if (Test-Path -LiteralPath '${safeLnk}') {
-  try {
-    $ws = New-Object -ComObject WScript.Shell
-    $sc = $ws.CreateShortcut('${safeLnk}')
-    if ($sc.Arguments -match '--remote-debugging-port=') {
-      Log "Launching via explorer.exe shortcut: ${safeLnk}"
-      Start-Process -FilePath 'explorer.exe' -ArgumentList '"${safeLnk}"'
-      $launchedViaLnk = $true
-    }
-  } catch {}
-}
-if (-not $launchedViaLnk) {
-  Log "Launching directly with WorkingDirectory='${safeWorkDir}'..."
-  $started = Start-Process -FilePath '${safeExe}' -ArgumentList '${safeArg}' -WorkingDirectory '${safeWorkDir}' -WindowStyle Normal -PassThru
-  Log ("Launched PID=" + $started.Id)
-}
-Remove-Item -LiteralPath '${safeHelper}' -Force -ErrorAction SilentlyContinue
-`.trim() + '\r\n';
-
-    writeFileSync(helperPath, '\uFEFF' + psScript, 'utf8');
-
-    const cmdLine = `powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "${helperPath}"`;
-    const launchPs = `Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = '${cmdLine.replace(/'/g, "''")}' } | Out-Null`;
-
-    try {
-      execFileSync(
-        'powershell.exe',
-        ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', launchPs],
-        { timeout: 5000, windowsHide: true },
-      );
-    } catch {
-      const child = spawn(
-        'powershell.exe',
-        ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', helperPath],
-        { detached: true, stdio: 'ignore', windowsHide: true },
-      );
-      child.unref();
-    }
-
-    setTimeout(() => {
-      tryGracefulBrowserClose().catch(() => {});
-    }, 80);
-
-    return { ok: true, exePath, debugArg };
-  }
-
-  if (process.platform === 'darwin') {
-    const debugArg = detectPosixDebugArg();
-    const sh = `
-sleep 1
-pkill -x Antigravity 2>/dev/null || true
-for i in $(seq 1 30); do
-  pgrep -x Antigravity >/dev/null 2>&1 || break
-  sleep 0.25
-done
-sleep 0.5
-open -a Antigravity --args ${debugArg}
-`.trim();
-    const child = spawn('/bin/sh', ['-c', sh], { detached: true, stdio: 'ignore' });
-    child.unref();
-    setTimeout(() => {
-      tryGracefulBrowserClose().catch(() => {});
-    }, 80);
-    return { ok: true, debugArg };
-  }
-
-  if (process.platform === 'linux') {
-    const debugArg = detectPosixDebugArg();
-    const exe = process.execPath;
-    const sh = `
-sleep 1
-pkill -f '(^|/)antigravity(\\s|$)' 2>/dev/null || true
-sleep 0.8
-nohup ${JSON.stringify(exe)} ${debugArg} >/dev/null 2>&1 &
-`.trim();
-    const child = spawn('/bin/sh', ['-c', sh], { detached: true, stdio: 'ignore' });
-    child.unref();
-    setTimeout(() => {
-      tryGracefulBrowserClose().catch(() => {});
-    }, 80);
-    return { ok: true, debugArg };
-  }
-
-  restartInFlight = false;
-  return { ok: false, error: `Unsupported platform: ${process.platform}` };
-}
-
-function buildRendererScript({ apiOrigin, token }) {
+export function buildRendererScript({ apiOrigin, token }) {
   return `(() => {
   if (window !== window.top || !["localhost","127.0.0.1","[::1]"].includes(location.hostname)) return "skip-origin";
   const BTN_ID = "agy-quick-restart-btn";
   const POP_ID = "agy-quick-restart-popover";
   const STYLE_ID = "agy-quick-restart-style";
-  const VERSION = 4;
+  const VERSION = 5;
+  const ALERT_ID = "agy-quick-restart-alert";
   const API_ORIGIN = ${JSON.stringify(apiOrigin)};
   const API_TOKEN = ${JSON.stringify(token)};
 
@@ -336,7 +165,9 @@ function buildRendererScript({ apiOrigin, token }) {
         aria: "重启或刷新 Antigravity",
         tip: "重启 / 刷新客户端（Shift+点击直接重启）",
         fullTitle: "彻底重启客户端",
-        fullSub: "退出前后台并保留调试端口重开",
+        fullSub: "正常退出并重开，保留调试端口",
+        failed: "重启失败，请检查客户端和插件后重试。",
+        timeout: "客户端尚未退出。请先保存工作，再重试或从托盘退出。",
         reloadTitle: "仅刷新界面",
         reloadSub: "重载当前页面 · 不中断后台任务",
       };
@@ -345,7 +176,9 @@ function buildRendererScript({ apiOrigin, token }) {
       aria: "Restart or Reload Antigravity",
       tip: "Restart / Reload client (Shift+Click to restart now)",
       fullTitle: "Full Restart",
-      fullSub: "Quit foreground/tray & relaunch with CDP",
+      fullSub: "Quit normally and reopen with the same CDP setting",
+      failed: "Restart failed. Check the app and plugin, then retry.",
+      timeout: "Still running. Save your work and retry or quit from the tray.",
       reloadTitle: "Reload UI Only",
       reloadSub: "Refresh window without stopping agents",
     };
@@ -353,9 +186,11 @@ function buildRendererScript({ apiOrigin, token }) {
 
   function ensureStyle() {
     const old = document.getElementById(STYLE_ID);
+    if (old?.dataset.agyQuickRestart === String(VERSION)) return;
     if (old) old.remove();
     const style = document.createElement("style");
     style.id = STYLE_ID;
+    style.dataset.agyQuickRestart = String(VERSION);
     style.textContent = \`
       #\${BTN_ID} {
         -webkit-app-region: no-drag !important;
@@ -381,6 +216,19 @@ function buildRendererScript({ apiOrigin, token }) {
       @keyframes agy-qr-spin {
         from { transform: rotate(0deg); }
         to { transform: rotate(360deg); }
+      }
+      #\${ALERT_ID} {
+        position: fixed;
+        top: 52px;
+        left: 12px;
+        z-index: 2147483641;
+        max-width: min(360px, 90vw);
+        background: #782d26;
+        color: white;
+        padding: 9px 12px;
+        font-size: 13px;
+        border-radius: 8px;
+        pointer-events: none;
       }
       #\${POP_ID} {
         position: fixed;
@@ -458,21 +306,43 @@ function buildRendererScript({ apiOrigin, token }) {
     if (pop) pop.remove();
   }
 
+  let restarting = false;
+  function stopRestart(btn, message) {
+    restarting = false;
+    btn.classList.remove("agy-qr-spinning");
+    btn.removeAttribute("aria-busy");
+    document.getElementById(ALERT_ID)?.remove();
+    const alert = document.createElement("div");
+    alert.id = ALERT_ID;
+    alert.setAttribute("role", "alert");
+    alert.textContent = message;
+    document.body.appendChild(alert);
+    setTimeout(() => alert.remove(), 7000);
+  }
+
   async function doFullRestart(btn) {
     closePopover();
-    if (btn) btn.classList.add("agy-qr-spinning");
+    if (restarting) return;
+    restarting = true;
+    document.getElementById(ALERT_ID)?.remove();
+    btn.classList.add("agy-qr-spinning");
+    btn.setAttribute("aria-busy", "true");
     try {
       const state = window.__AGY_QUICK_RESTART_STATE__;
-      await fetch(state.apiOrigin + "/restart", {
+      const response = await fetch(state.apiOrigin + "/restart", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           "X-Agy-Restart-Token": state.apiToken,
         },
         body: JSON.stringify({ mode: "full" }),
+        signal: AbortSignal.timeout(${REQUEST_MS}),
       });
+      if (!response.ok || (await response.json()).ok !== true) throw new Error("Restart failed");
+      // Normally this document disappears. If it survives, restore the button.
+      setTimeout(() => stopRestart(btn, getStrings().timeout), ${RETRY_MS});
     } catch {
-      if (btn) btn.classList.remove("agy-qr-spinning");
+      stopRestart(btn, getStrings().failed);
     }
   }
 
@@ -565,9 +435,9 @@ function buildRendererScript({ apiOrigin, token }) {
       if (b.id === BTN_ID) continue;
       const r = b.getBoundingClientRect();
       if (r.width === 0 || r.top > 60 || r.left > 360) continue;
-      const label = ((b.getAttribute("aria-label") || "") + " " + (b.getAttribute("title") || "")).toLowerCase();
-      if (label.includes("search") || label.includes("搜索")) return b;
-      if (label === "前进" || label === "forward" || label.includes("forward")) forwardFallback = b;
+      const labels = ["aria-label", "title"].map((attr) => (b.getAttribute(attr) || "").trim().toLowerCase());
+      if (labels.some((s) => s.includes("search") || s.includes("搜索"))) return b;
+      if (labels.some((s) => s.includes("forward") || s.startsWith("前进"))) forwardFallback = b;
     }
     return forwardFallback;
   }
@@ -644,6 +514,7 @@ function buildRendererScript({ apiOrigin, token }) {
     btn.addEventListener("click", (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
+      if (restarting) return;
       if (ev.shiftKey) {
         doFullRestart(btn);
       } else {
@@ -706,9 +577,8 @@ function buildRendererScript({ apiOrigin, token }) {
         scheduled = false;
         const st = window.__AGY_QUICK_RESTART_STATE__;
         if (st && typeof st.mount === "function") {
-          const anchor = findSearchAnchor();
           const existing = document.getElementById(BTN_ID);
-          if (anchor && (!existing || existing.dataset.agyQuickRestart !== String(st.version))) {
+          if (!existing || existing.dataset.agyQuickRestart !== String(st.version)) {
             st.mount();
           }
         }
@@ -834,9 +704,9 @@ async function main() {
     }
   };
 
-  await tick();
   const timer = setInterval(tick, 2000);
   timer.unref?.();
+  await tick();
 
   const shutdown = () => {
     stopped = true;

@@ -1,6 +1,6 @@
 {
   "name": "agy-quick-restart",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "type": "module",
   "description": "Zero-dependency Antigravity plugin adding a native-styled Restart & Reload button next to the top-left Search/Forward icon via local CDP.",
@@ -15,6 +15,7 @@
     "node": ">=22.0.0"
   },
   "scripts": {
-    "check": "node --check sidecars/restart_btn/main.mjs"
+    "check": "node --check sidecars/restart_btn/main.mjs && node --check sidecars/restart_btn/restart.mjs",
+    "test": "node --test"
   }
 }

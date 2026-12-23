@@ -1,7 +1,7 @@
 {
   "name": "agy-quick-restart",
   "displayName": "Quick Restart · 快捷重启按钮",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Adds a native-styled Restart & Reload button next to the top-left Search/Forward toolbar icon via local CDP. Zero app.asar patches, zero dependencies, zero prompt tokens.",
   "author": {
     "name": "caijm2002",

@@ -21,14 +21,20 @@ When **Run in background** is enabled in Antigravity Desktop, clicking the windo
 ## Features
 
 - **Anti-Misclick Two-Option Popover** (auto-detects EN / ZH UI and light/dark theme):
-  - **Full Restart**: Attempts graceful `Browser.close`, ensures foreground/tray processes exit cleanly, and relaunches Antigravity while preserving your `--remote-debugging-port` argument (on Windows, spawns out-of-tree via `Win32_Process.Create` and launches via `explorer.exe` shortcut when available to escape the Electron/Sidecar Job Object cleanly).
+  - **Full Restart** verifies the running app and its debugging argument, waits for the relaunch helper to be ready, then requests a normal exit via CDP. Once the original instance exits, the helper reopens the same app with its original `--remote-debugging-port` setting.
   - **Reload UI Only**: Calls `window.location.reload()` without interrupting background agent tasks.
 - **Power Shortcut**: **`Shift + Click`** on **↻** triggers Full Restart immediately.
-- **Zero Overhead & Zero Patching**:
+- **How it runs**
   - **0 prompt tokens** (no `rules/`, no MCP tools);
   - **Zero `app.asar` patching** (pure local Sidecar + CDP);
   - **Zero npm dependencies** (runs on Antigravity's built-in Node runtime);
   - Loopback-only (`127.0.0.1`) ephemeral port with a per-session 192-bit `X-Agy-Restart-Token` and strict loopback `Origin` check.
+
+### If a restart fails
+
+Save your work first. The plugin never force-quits applications or language servers by name. If the app cannot be identified or the helper fails to start, the window stays open and the button lets you retry. If the app is still running after about 20 seconds, automatic relaunch is cancelled. Resolve any save prompts and try again, or quit from the tray and reopen manually.
+
+Windows uses the Start menu shortcut only if its target and arguments match. Otherwise it launches the verified executable directly. On Linux and macOS, the plugin stops if it cannot distinguish between multiple instances.
 
 ## Installation
 
@@ -54,6 +60,10 @@ Antigravity 2.33+ requires launching with `--remote-debugging-port=0` (or `9222`
 - **Windows**: Append ` --remote-debugging-port=0` to the Target of your Antigravity shortcut.
 - **macOS**: `open -a Antigravity --args --remote-debugging-port=0`
 - **Linux**: `antigravity --remote-debugging-port=0`
+
+## Development and tests
+
+With Node.js 22 or newer, run `node --run check` and `node --test` in the repository root. Tests use simulated windows, processes and temporary files, leaving the running client untouched. For manual updates, copy the entire `sidecars/restart_btn/` directory.
 
 ## License
 
