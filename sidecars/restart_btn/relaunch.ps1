@@ -8,7 +8,7 @@ param(
 $ErrorActionPreference = 'Stop'
 
 function Start-AgyWatcher {
-    $command = '"{0}\powershell.exe" -NoProfile -NonInteractive -WindowStyle Hidden -File "{1}" -Watch -Port {2} -StateDir "{3}" -TimeoutMs {4}' -f $PSHOME, $PSCommandPath, $Port, $StateDir, $TimeoutMs
+    $command = '"{0}\powershell.exe" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "{1}" -Watch -Port {2} -StateDir "{3}" -TimeoutMs {4}' -f $PSHOME, $PSCommandPath, $Port, $StateDir, $TimeoutMs
     $result = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $command }
     if ($null -eq $result -or $result.ReturnValue -ne 0 -or $result.ProcessId -le 1) {
         throw "Cannot start restart helper (WMI result $($result.ReturnValue))"
@@ -75,7 +75,9 @@ try {
         Start-AgyApplication $target
     }
 } catch {
-    $logDir = Join-Path $HOME '.gemini\antigravity\sidecar_data\agy-quick-restart\restart_btn\logs'
+    $userHome = [Environment]::GetFolderPath('UserProfile')
+    if (-not $userHome) { $userHome = $HOME }
+    $logDir = Join-Path $userHome '.gemini\antigravity\sidecar_data\agy-quick-restart\restart_btn\logs'
     $null = [IO.Directory]::CreateDirectory($logDir)
     Add-Content -LiteralPath (Join-Path $logDir 'relaunch.log') -Encoding UTF8 -Value "$(Get-Date -Format o) $($_.Exception.Message)"
 } finally {

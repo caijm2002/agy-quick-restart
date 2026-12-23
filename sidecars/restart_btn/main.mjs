@@ -678,23 +678,24 @@ async function main() {
   let stopped = false;
 
   const selfPath = fileURLToPath(import.meta.url);
-  const initialMtimeMs = (() => {
-    try { return statSync(selfPath).mtimeMs; } catch { return 0; }
-  })();
+  const watchPaths = [selfPath, join(import.meta.dirname, 'restart.mjs')];
+  const initialMtimes = watchPaths.map((p) => {
+    try { return statSync(p).mtimeMs; } catch { return 0; }
+  });
 
   const tick = async () => {
     if (stopped || running) return;
     running = true;
     try {
-      if (initialMtimeMs) {
-        try {
-          if (statSync(selfPath).mtimeMs !== initialMtimeMs) {
-            stopped = true;
-            clearInterval(timer);
-            api.close().finally(() => process.exit(0));
-            return;
-          }
-        } catch {}
+      const changed = watchPaths.some((p, idx) => {
+        if (!initialMtimes[idx]) return false;
+        try { return statSync(p).mtimeMs !== initialMtimes[idx]; } catch { return false; }
+      });
+      if (changed) {
+        stopped = true;
+        clearInterval(timer);
+        api.close().finally(() => process.exit(0));
+        return;
       }
       await syncOnce(script);
     } catch {

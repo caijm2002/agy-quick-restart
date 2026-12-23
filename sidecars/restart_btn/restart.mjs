@@ -46,6 +46,7 @@ async function launchHelper(port, dir) {
   if (process.platform === 'win32') {
     const { stdout } = await run('powershell.exe', [
       '-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden',
+      '-ExecutionPolicy', 'Bypass',
       '-File', join(import.meta.dirname, 'relaunch.ps1'),
       '-Port', String(port), '-StateDir', dir, '-TimeoutMs', String(EXIT_MS),
     ], { timeout: 7000, windowsHide: true });
