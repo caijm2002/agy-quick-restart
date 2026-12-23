@@ -1,0 +1,10 @@
+{
+  "command": "node",
+  "args": [
+    "main.mjs"
+  ],
+  "restart_policy": "always",
+  "display_name": "Quick Restart Button",
+  "description": "Mounts a native-styled restart & reload button next to the top-left Search/Forward icon via local CDP.",
+  "has_web_ui": false
+}
