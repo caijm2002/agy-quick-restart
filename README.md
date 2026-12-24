@@ -67,6 +67,8 @@ Antigravity 2.33+ 默认关闭本机 DevTools 端口。为了让客户端支持�
 
 使用 Node.js 22 或更高版本，在仓库根目录执行 `node --run check` 和 `node --test`。测试使用模拟窗口、进程和临时文件，不会关闭正在使用的客户端。手动更新时请复制完整的 `sidecars/restart_btn/` 目录。
 
+维护者可在源码仓库运行 `node scripts/sync.mjs` 做完整检查。提交、同步和失败恢复步骤见 [开发指南](https://github.com/caijm2002/agy-quick-restart/blob/main/CONTRIBUTING.md)。
+
 ## 许可证
 
 本项目采用 **[MIT + NO CLAUDE（MITNC-1.0）](./LICENSE)** 许可证。除 Anthropic, PBC 及第 2 条列明的其他被排除方外，使用者可按条款使用、修改、分发和销售本项目。再分发时须保留版权声明、许可声明和第 2 条的排除条款。

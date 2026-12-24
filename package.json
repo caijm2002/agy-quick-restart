@@ -15,7 +15,8 @@
     "node": ">=22.0.0"
   },
   "scripts": {
-    "check": "node --check sidecars/restart_btn/main.mjs && node --check sidecars/restart_btn/restart.mjs",
-    "test": "node --test"
+    "check": "node --check sidecars/restart_btn/main.mjs && node --check sidecars/restart_btn/restart.mjs && node --check scripts/sync.mjs && node --check scripts/install.mjs",
+    "test": "node --test",
+    "sync": "node scripts/sync.mjs"
   }
 }

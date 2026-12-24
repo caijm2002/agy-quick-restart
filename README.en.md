@@ -65,6 +65,8 @@ Antigravity 2.33+ requires launching with `--remote-debugging-port=0` (or `9222`
 
 With Node.js 22 or newer, run `node --run check` and `node --test` in the repository root. Tests use simulated windows, processes and temporary files, leaving the running client untouched. For manual updates, copy the entire `sidecars/restart_btn/` directory.
 
+Maintainers can run `node scripts/sync.mjs` in the source checkout for all checks. See the [maintainer guide](https://github.com/caijm2002/agy-quick-restart/blob/main/CONTRIBUTING.md) for publishing, installation and recovery.
+
 ## License
 
 This project uses the **[MIT + NO CLAUDE License (MITNC-1.0)](./LICENSE)**. You may use, modify, distribute, and sell the project under its terms unless you are Anthropic, PBC or another party excluded by Section 2. When redistributing the project, retain the copyright notice, permission notice, and Section 2.
