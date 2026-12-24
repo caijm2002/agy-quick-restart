@@ -2,6 +2,7 @@
 
 ## 未发布 · Unreleased
 
+- 修复 Windows 未全局安装 Node.js 时同步脚本无法启动检查的问题
 - 统一 Codex 与 Gemini 的开发流程，新增测试、更新日志、推送及本机备份安装脚本
 - 许可证切换为 MIT + NO CLAUDE（MITNC-1.0），同步中英文许可说明。
 

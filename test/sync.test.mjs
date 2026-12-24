@@ -6,7 +6,7 @@ import {
   rmSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, delimiter, dirname, join, resolve } from 'node:path';
 
 const file = 'sidecars/restart_btn/main.mjs';
 const app = 'agy-quick-restart';
@@ -24,6 +24,12 @@ function fixture(t) {
   const live = join(home, '.gemini', 'config', 'plugins', app);
   const state = join(cwd, '.git', 'agy-sync');
   const env = { ...process.env, HOME: home, USERPROFILE: home, GIT_CONFIG_NOSYSTEM: '1' };
+  // Exercise the Windows launcher case where only an absolute Node path works.
+  if (process.platform === 'win32') {
+    const pathKey = Object.keys(env).find(key => key.toUpperCase() === 'PATH');
+    env[pathKey] = env[pathKey].split(delimiter).filter(dir =>
+      resolve(dir).toLowerCase() !== dirname(process.execPath).toLowerCase()).join(delimiter);
+  }
   for (const key of Object.keys(env)) {
     if (/^(GIT_(DIR|WORK_TREE|INDEX_FILE|CONFIG_COUNT|CONFIG_GLOBAL)|NODE_TEST_CONTEXT)$/.test(key)) delete env[key];
   }

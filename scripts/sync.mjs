@@ -1,10 +1,12 @@
 import { execFileSync } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { delimiter, dirname, join, resolve } from 'node:path';
 import { install, installationPlan } from './install.mjs';
 
 const cwd = resolve(import.meta.dirname, '..');
+// Make the selected runtime available to package scripts even with no global node.
+process.env.PATH = dirname(process.execPath) + delimiter + (process.env.PATH || '');
 const options = { cwd, windowsHide: true, maxBuffer: 16 * 1024 * 1024 };
 const git = (...args) => execFileSync('git', args, options);
 const text = (...args) => git(...args).toString().trim();
