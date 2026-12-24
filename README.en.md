@@ -67,6 +67,6 @@ With Node.js 22 or newer, run `node --run check` and `node --test` in the reposi
 
 ## License
 
-Licensed under the **[MIT Non-Commercial License (MIT-NC)](./LICENSE)** — free for personal, educational, research, and non-commercial use; commercial use requires prior written permission.
+This project uses the **[MIT + NO CLAUDE License (MITNC-1.0)](./LICENSE)**. You may use, modify, distribute, and sell the project under its terms unless you are Anthropic, PBC or another party excluded by Section 2. When redistributing the project, retain the copyright notice, permission notice, and Section 2.
 
-> **Disclaimer**: Independent community open-source project, not affiliated with or endorsed by Google LLC.
+> This independent community project has no affiliation with or endorsement from Google LLC or the Antigravity team.
